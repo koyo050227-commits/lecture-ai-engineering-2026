@@ -74,11 +74,54 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
-- やったこと：
+- どこまで進んだか：基礎
+- やったこと：演習（STEP 1〜6）を最後まで行い、宿題の基礎（動作・公開範囲・構成・月額試算）を記録した。
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
-- AI ツールを使った箇所と、自分で確かめた範囲：
-- 気づき・疑問：
+
+#### 動作
+
+- 2026-12-06 16:01（UTC）に「こんにちは」と送信し、回答が返ることを画面で確認した。
+- ログから：使用モデルは `us.amazon.nova-lite-v1:0`。トークン数は inputTokens 2 / outputTokens 39（合計 41）。`stopReason` は `end_turn`。
+- `REPORT` 行から：実行時間 2758.57 ms（課金 3108 ms）、メモリ 128 MB 中 最大 90 MB 使用、コールドスタート（Init Duration）349.08 ms。
+
+#### 公開範囲
+
+- ページの URL（CloudFront）：開くことは誰でもできるが、ログインしないとチャットは使えない。URL は共有しない。
+- ログイン：`terraform.tfvars` の `allowed_emails` に書いたメールアドレスだけ。Terraform が Cognito ユーザーを作り、仮パスワードがメールで届く（7日で期限切れ）。初回ログインで新しいパスワードの設定が必要。
+- サインアップ：無効（画面に Create Account がない）。`allowed_emails` 以外のアドレスは登録もログインもできない。ログイン失敗時のメッセージは登録の有無に関係なく同じ。
+- API：API Gateway が Cognito のトークンを確認する。トークンなしで呼ぶと 401（STEP 5 で `HTTP/2 401` を確認）。この場合 Lambda は呼ばれず、ログにも出ない。
+- ログインしないとできないこと：チャットの送信（Lambda・Bedrock の呼び出し）。
+
+#### 構成（`terraform state list` で確認）
+
+| 役割 | サービス | 主なリソース |
+|---|---|---|
+| フロントエンドの配信（CDN） | CloudFront | `aws_cloudfront_distribution.website`, `aws_cloudfront_origin_access_control.website` |
+| フロントエンドのファイル置き場 | S3 | `aws_s3_bucket.website`, `aws_s3_bucket_policy.website`, `aws_s3_bucket_public_access_block.website`, `aws_s3_object.index_html` ほか |
+| ユーザー認証 | Cognito | `aws_cognito_user_pool.chatbot`, `aws_cognito_user_pool_client.chatbot`, `aws_cognito_user.allowed[0]` |
+| API の入口 | API Gateway（REST） | `aws_api_gateway_rest_api.chatbot`, `aws_api_gateway_authorizer.cognito`, `aws_api_gateway_method.chat_post`, `aws_api_gateway_stage.prod` ほか |
+| アプリの処理 | Lambda（Python） | `aws_lambda_function.chat`, `aws_lambda_permission.api_gateway`, `aws_iam_role.chat_lambda` |
+| 回答の生成 | Bedrock（Nova Lite） | `aws_iam_role_policy.chat_lambda_bedrock`（呼び出し権限）、モデル ID は Lambda の環境変数 `MODEL_ID` |
+| ログ | CloudWatch Logs | `aws_cloudwatch_log_group.chat_lambda` |
+
+#### 月額試算（無料枠を引く前、us-east-1）
+
+- 前提：100人 × 1日10回 × 20日 = 月 20,000 回。
+- Bedrock の単価（Nova Lite オンデマンド）：入力 $0.06 / 100万トークン、出力 $0.24 / 100万トークン。
+- 計算式：月額 = 回数 ×（入力トークン × 入力単価 + 出力トークン × 出力単価）
+- ① ログの実測値（入力 2、出力 39）：20,000 ×（2 × $0.00000006 + 39 × $0.00000024）= 20,000 × $0.00000948 ≒ **$0.19 / 月**
+- ② 会話履歴で入力が増える場合（仮に入力 1,000、出力 300）：20,000 ×（1,000 × $0.00000006 + 300 × $0.00000024）= 20,000 × $0.000132 = **$2.64 / 月**
+- Bedrock 以外（②の利用量で概算）：
+  - Lambda：リクエスト 20,000 × $0.20/100万 ≒ $0.004、実行時間 0.125 GB × 3.108 秒 × 20,000 回 ≒ 7,770 GB秒 × $0.0000166667 ≒ $0.13
+  - API Gateway（REST）：20,000 × $3.50/100万 = $0.07
+  - CloudFront：ページ表示 2,000 回 × 約 0.5 MB ≒ 1 GB × $0.085 ≒ $0.09（リクエスト料金は 1 セント未満）
+  - S3：保存・読み出しとも少量で約 $0.01
+  - CloudWatch Logs：1 回約 1.5 KB × 20,000 ≒ 0.03 GB × $0.50 ≒ $0.02
+  - （参考）Cognito：100 MAU × $0.015（Essentials）= $1.50。無料枠（月 10,000 MAU）の対象。
+- 合計（②、無料枠適用前）：Bedrock $2.64 + その他 約 $0.32 ≒ **約 $3 / 月**（Cognito を含めると約 $4.5 / 月）。この規模では Bedrock の推論費用が大部分を占める。無料枠の条件は別途確認する。
+
+- AI ツールを使った箇所と、自分で確かめた範囲：Claude（AI）に、基礎の記録の下書き、月額試算の計算、料金単価の調査、answer.md への書き込みと PR 作成の操作を手伝ってもらった。アプリへのログインとチャットの回答、curl の 401、ログの内容は自分で実行して確かめた。料金単価は AI が調べた値で、AWS の料金ページでの確認はまだ十分ではない。
+- 気づき・疑問：ログインしていない API 呼び出しは API Gateway で止まり、Lambda のログにも出ないことがわかった。1 回あたりの推論費用はとても小さいが、会話履歴が長くなると入力トークンが増える点に注意が必要だと思った。
 
 ### 実装 の記録
 
